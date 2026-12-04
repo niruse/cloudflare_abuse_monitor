@@ -112,6 +112,9 @@ INSIGHT_SENSORS = [
     ("security_events", "Security Events 24h", "events", "mdi:shield-search"),
     ("blocked", "Blocked Requests 24h", "requests", "mdi:shield-off-outline"),
     ("settings", "SSL Mode", None, "mdi:lock-outline"),
+    # Web Analytics (v2.3): counted in real browsers, so no bots and no address-per-visitor guess
+    ("real_visits", "Real Visits Today", "visits", "mdi:account-heart-outline"),
+    ("real_page_views", "Real Page Views Today", "views", "mdi:file-document-check-outline"),
 ]
 
 

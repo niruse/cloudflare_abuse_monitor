@@ -165,6 +165,10 @@ def _graphql_auth_error(error):
 
 
 def _graphql_zone(headers, query):
+    return _graphql(headers, query, "zones", "Cloudflare returned no analytics for this zone")
+
+
+def _graphql(headers, query, scope, missing):
     response = _send("POST", CLOUDFLARE_GRAPHQL_URL, headers, "GraphQL", json={"query": query})
     payload = _payload(response)
     if response.status_code >= 300:
@@ -176,10 +180,10 @@ def _graphql_zone(headers, query):
         if _graphql_auth_error(first):
             raise CloudflareAuthError(message)
         raise CloudflareApiError(message)
-    zones = ((payload.get("data") or {}).get("viewer") or {}).get("zones") or []
-    if not zones:
-        raise CloudflareApiError("Cloudflare returned no analytics for this zone")
-    return zones[0]
+    found = ((payload.get("data") or {}).get("viewer") or {}).get(scope) or []
+    if not found:
+        raise CloudflareApiError(missing)
+    return found[0]
 
 
 # --- token ---------------------------------------------------------------------------
@@ -410,6 +414,73 @@ def summarise_insights(zone, now):
         "security_top_paths": _top(paths),
         "daily": [{"date": d["date"], "visitors": d["visitors"], "page_views": d["page_views"],
                    "requests": d["requests"], "threats": d["threats"]} for d in days],
+    }
+
+
+# --- Web Analytics: real visits, counted in visitors' browsers (cookieless RUM beacon) -------------------------------
+
+def fetch_web_analytics(headers, account_id, host, now=None):
+    """Visits and page loads that Cloudflare Web Analytics counted in real browsers, for one hostname.
+
+    Unlike the zone's "unique visitors" (distinct IP addresses, bots included), these come from the beacon that runs
+    only in a browser that loaded the page. Needs Account > Account Analytics > Read; without it only the two
+    Web Analytics sensors show the error. A site without Web Analytics answers with zeros. UTC days, as above."""
+    now = now or datetime.now(timezone.utc)
+    first_day = (now - timedelta(days=INSIGHT_DAYS)).date().isoformat()
+    today = now.date().isoformat()
+    where = f'requestHost: {json.dumps(host)}'
+    query = f"""
+    {{
+      viewer {{
+        accounts(filter: {{accountTag: {json.dumps(account_id)}}}) {{
+          days: rumPageloadEventsAdaptiveGroups(limit: {INSIGHT_DAYS + 1}, orderBy: [date_ASC],
+              filter: {{date_geq: "{first_day}", {where}}}) {{
+            count
+            sum {{ visits }}
+            dimensions {{ date }}
+          }}
+          countries: rumPageloadEventsAdaptiveGroups(limit: {TOP}, orderBy: [count_DESC],
+              filter: {{date_geq: "{today}", {where}}}) {{
+            count
+            dimensions {{ countryName }}
+          }}
+          devices: rumPageloadEventsAdaptiveGroups(limit: {TOP}, orderBy: [count_DESC],
+              filter: {{date_geq: "{today}", {where}}}) {{
+            count
+            dimensions {{ deviceType }}
+          }}
+        }}
+      }}
+    }}
+    """
+    account = _graphql(headers, query, "accounts", "Cloudflare returned no Web Analytics for this account")
+    return summarise_web_analytics(account, now)
+
+
+def summarise_web_analytics(account, now):
+    """The raw answer of fetch_web_analytics -> the numbers the sensors show (pure: tested without Cloudflare)."""
+    today = now.date().isoformat()
+    days = [{"date": (g.get("dimensions") or {}).get("date"),
+             "visits": (g.get("sum") or {}).get("visits", 0) or 0,
+             "page_views": g.get("count", 0) or 0} for g in account.get("days") or []]
+    day = next((d for d in days if d["date"] == today), None) or {"date": today, "visits": 0, "page_views": 0}
+    before = [d for d in days if d["date"] and d["date"] < today]
+    last7 = before[-7:]
+
+    def counted(key, groups):
+        return _top({(g.get("dimensions") or {}).get(key) or "?": g.get("count", 0) or 0 for g in groups or []})
+
+    return {
+        "date": today,
+        "real_visits": day["visits"],
+        "real_visits_7d": sum(d["visits"] for d in last7),
+        "real_visits_30d": sum(d["visits"] for d in before),
+        "real_page_views": day["page_views"],
+        "real_page_views_7d": sum(d["page_views"] for d in last7),
+        "real_page_views_30d": sum(d["page_views"] for d in before),
+        "real_countries": counted("countryName", account.get("countries")),
+        "real_devices": counted("deviceType", account.get("devices")),
+        "real_daily": [{"date": d["date"], "visits": d["visits"], "page_views": d["page_views"]} for d in days],
     }
 
 

@@ -102,6 +102,16 @@ def insights(visitors=42):
     }
 
 
+def web_analytics(visits=30):
+    """fetch_web_analytics' answer for one zone (api.summarise_web_analytics' shape)."""
+    return {
+        "date": "2026-10-01", "real_visits": visits, "real_visits_7d": 150, "real_visits_30d": 600,
+        "real_page_views": 90, "real_page_views_7d": 500, "real_page_views_30d": 2000,
+        "real_countries": [{"name": "IL", "count": 80}], "real_devices": [{"name": "mobile", "count": 70}],
+        "real_daily": [{"date": "2026-10-01", "visits": visits, "page_views": 90}],
+    }
+
+
 def settings():
     return {"ssl": "full", "min_tls_version": "1.0", "always_use_https": "on", "weak": ["min_tls_version"]}
 
@@ -124,11 +134,12 @@ def cf():
         patch(f"{API}.set_security_level") as set_level,
         patch(f"{API}.fetch_insights", return_value=insights()) as fetch_insights,
         patch(f"{API}.fetch_zone_settings", return_value=settings()) as fetch_settings,
+        patch(f"{API}.fetch_web_analytics", return_value=web_analytics()) as fetch_web_analytics,
     ):
         yield SimpleNamespace(
             traffic=fetch_traffic, skip=skip, listed=listed, items=items, abuse=abuse,
             add=add, remove=remove, get_level=get_level, set_level=set_level,
-            insights=fetch_insights, settings=fetch_settings,
+            insights=fetch_insights, settings=fetch_settings, web_analytics=fetch_web_analytics,
         )
 
 

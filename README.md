@@ -73,6 +73,8 @@ All access uses one scoped Cloudflare API token, which can access only the selec
 
    No other permission is required: no DNS, account settings or billing access.
 
+   **Optional:** add **Account > Account Analytics > Read** for the two Web Analytics sensors (*Real Visits Today* and *Real Page Views Today*, since v2.3). They read Cloudflare Web Analytics (GraphQL `rumPageloadEventsAdaptiveGroups`): visits counted by Cloudflare's cookieless beacon in real browsers, so unlike *Visitors Today* (distinct IP addresses, bots included) they count people. Turn Web Analytics on for the site in Cloudflare (**Analytics & Logs > Web Analytics**) and make sure the site's Content Security Policy lets in `https://static.cloudflareinsights.com/beacon.min.js` and `https://cloudflareinsights.com/cdn-cgi/rum`. Without the permission only these two sensors show an error; nothing else changes.
+
 4. **Restrict the token (required).** The link preselects *all accounts* and *all zones*, because the Cloudflare link format requires a value. Under **Account Resources**, select your account. Under **Zone Resources**, select the zones to be monitored: **Specific zone** for each zone, or **All zones from an account**. The token then has no access to anything else.
 5. Create the token, copy it, and enter it in the form together with your AbuseIPDB API key.
 6. **Select the zones.** If the token can access more than one zone that is not yet monitored, a list with a checkbox for each zone is shown. All zones are selected by default; deselect any zone that should not be monitored. If the zones belong to different accounts, each entry shows the account name. If the token can access exactly one such zone, this step is skipped.

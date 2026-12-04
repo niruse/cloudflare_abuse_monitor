@@ -272,7 +272,10 @@ class CloudflareAbuseMonitorCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         zone_id = self.zone_id
         found, err = await self._soft("insights", api.fetch_insights, headers, zone_id)
         settings, settings_err = await self._soft("zone settings", api.fetch_zone_settings, headers, zone_id)
+        real, real_err = await self._soft(
+            "Web Analytics", api.fetch_web_analytics, headers, self.zone["account_id"], self.zone["zone_name"])
         sections = insight_sections(found, err)
+        sections.update(web_analytics_sections(real, real_err))
         sections["settings"] = _section(
             settings.get("ssl") if settings else None, settings or {}, settings_err)
         self._insights, self._insights_at = sections, now
@@ -556,6 +559,22 @@ INSIGHT_SECTIONS: dict[str, tuple[str, tuple[str, ...]]] = {
     "blocked": ("blocked_requests_24h", ("blocked_ips_24h", "blocked_capped", "blocked_top_ips",
                                          "blocked_top_countries", "blocked_top_paths")),
 }
+
+
+# section -> (its value in fetch_web_analytics' answer, the answer's keys shown as its attributes)
+WEB_ANALYTICS_SECTIONS: dict[str, tuple[str, tuple[str, ...]]] = {
+    "real_visits": ("real_visits", ("real_visits_7d", "real_visits_30d", "real_countries", "real_devices",
+                                    "real_daily")),
+    "real_page_views": ("real_page_views", ("real_page_views_7d", "real_page_views_30d")),
+}
+
+
+def web_analytics_sections(found: dict | None, error: str | None) -> dict[str, Any]:
+    """fetch_web_analytics' answer -> the two Web Analytics sections (each with the answer's date)."""
+    if found is None:
+        return {name: _section(None, {}, error) for name in WEB_ANALYTICS_SECTIONS}
+    return {name: _section(found.get(value_key), {**{k: found.get(k) for k in attr_keys}, "date": found.get("date")})
+            for name, (value_key, attr_keys) in WEB_ANALYTICS_SECTIONS.items()}
 
 
 def insight_sections(found: dict | None, error: str | None) -> dict[str, Any]:

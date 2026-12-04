@@ -321,7 +321,7 @@ async def test_options_remove_a_zone_removes_its_device_only(hass, live_api, con
     devices = dr.async_entries_for_config_entry(dev_reg, entry.entry_id)
     assert [d.name for d in devices] == ["Cloudflare example.com"]
     remaining = {e.entity_id for e in er.async_entries_for_config_entry(ent_reg, entry.entry_id)}
-    assert remaining == kept and len(remaining) == 15
+    assert remaining == kept and len(remaining) == 17
     # Nothing is written to Cloudflare for a removed zone: no probes, no rules, no list changes.
     live_api.set_security_level.assert_not_called()
     live_api.create_custom_entrypoint.assert_not_called()
@@ -427,7 +427,7 @@ async def test_v16_entry_migrates_keeping_ids_device_and_state(hass, config_dir,
         assert ent_reg.async_get_entity_id("sensor", DOMAIN, uid) == old[key]
         assert hass.states.get(old[key]) is not None
     assert ent_reg.async_get_entity_id("switch", DOMAIN, switch_uid) == old_switch
-    assert len(er.async_entries_for_config_entry(ent_reg, entry.entry_id)) == 15  # no duplicates
+    assert len(er.async_entries_for_config_entry(ent_reg, entry.entry_id)) == 17  # no duplicates
     devices = dr.async_entries_for_config_entry(dev_reg, entry.entry_id)
     assert [d.id for d in devices] == [device.id]  # same device, new per-zone identifier
     assert devices[0].identifiers == {(DOMAIN, f"{entry.entry_id}_{ZONE_ID}")}
@@ -442,7 +442,7 @@ async def test_v16_entry_migrates_keeping_ids_device_and_state(hass, config_dir,
     await hass.config_entries.async_reload(entry.entry_id)
     await hass.async_block_till_done()
     assert len(entry.data["zones"]) == 1
-    assert len(er.async_entries_for_config_entry(ent_reg, entry.entry_id)) == 15
+    assert len(er.async_entries_for_config_entry(ent_reg, entry.entry_id)) == 17
     await hass.config_entries.async_unload(entry.entry_id)
 
 

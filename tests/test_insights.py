@@ -136,3 +136,62 @@ async def test_a_refused_insight_marks_only_its_sensors(hass, config_dir, cf, ma
     assert traffic.state == "1000"           # the rest of the cycle goes on; no new token is asked for
     assert not hass.config_entries.flow.async_progress()
     await hass.config_entries.async_unload(entry.entry_id)
+
+
+# --- Web Analytics (v2.3): visits counted in real browsers ------------------------------------------------------------
+
+def rum_day(date, visits, loads):
+    return {"count": loads, "sum": {"visits": visits}, "dimensions": {"date": date}}
+
+
+def test_web_analytics_summary():
+    days = [rum_day((NOW.date() - timedelta(days=n)).isoformat(), 5, 12) for n in range(10, 0, -1)]
+    days.append(rum_day(NOW.date().isoformat(), 3, 8))
+    got = api.summarise_web_analytics({
+        "days": days,
+        "countries": [{"count": 6, "dimensions": {"countryName": "IL"}}, {"count": 2, "dimensions": {"countryName": "GB"}}],
+        "devices": [{"count": 7, "dimensions": {"deviceType": "mobile"}}],
+    }, NOW)
+    assert (got["date"], got["real_visits"], got["real_page_views"]) == ("2026-10-15", 3, 8)
+    assert (got["real_visits_7d"], got["real_visits_30d"]) == (35, 50)
+    assert (got["real_page_views_7d"], got["real_page_views_30d"]) == (84, 120)
+    assert got["real_countries"] == [{"name": "IL", "count": 6}, {"name": "GB", "count": 2}]
+    assert got["real_devices"] == [{"name": "mobile", "count": 7}] and len(got["real_daily"]) == 11
+    quiet = api.summarise_web_analytics({}, NOW)  # a site without Web Analytics: zeros, not errors
+    assert quiet["real_visits"] == 0 and quiet["real_page_views"] == 0 and quiet["real_daily"] == []
+
+
+def test_web_analytics_asks_the_account_for_one_hostname():
+    with patch.object(api, "_graphql", return_value={}) as graphql:
+        api.fetch_web_analytics({}, "a5d0228794f897cc5263439bc6008a74", "example.com", NOW)
+    query = " ".join(graphql.call_args.args[1].split())
+    assert graphql.call_args.args[2] == "accounts"
+    assert 'accounts(filter: {accountTag: "a5d0228794f897cc5263439bc6008a74"})' in query
+    assert 'rumPageloadEventsAdaptiveGroups(limit: 31, orderBy: [date_ASC], ' \
+           'filter: {date_geq: "2026-09-15", requestHost: "example.com"})' in query
+
+
+async def test_web_analytics_sensors_and_a_refusal(hass, config_dir, cf, make_entry):
+    entry = make_entry()
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    states = {s.entity_id: s for s in hass.states.async_all("sensor")}
+    visits = next(s for eid, s in states.items() if eid.endswith("real_visits_today"))
+    views = next(s for eid, s in states.items() if eid.endswith("real_page_views_today"))
+    assert visits.state == "30" and visits.attributes["real_devices"][0]["name"] == "mobile"
+    assert views.state == "90" and views.attributes["real_page_views_7d"] == 500
+    zone = coord(entry).zone
+    assert cf.web_analytics.call_args.args[1:] == (zone["account_id"], zone["zone_name"])
+    await hass.config_entries.async_unload(entry.entry_id)
+
+    # a token without Account Analytics Read: only these two sensors say so
+    cf.web_analytics.side_effect = api.CloudflareAuthError("not allowed")
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    states = {s.entity_id: s for s in hass.states.async_all("sensor")}
+    visits = next(s for eid, s in states.items() if eid.endswith("real_visits_today"))
+    assert visits.state == "unknown" and visits.attributes["error"] == "not allowed"
+    assert next(s for eid, s in states.items() if eid.endswith("visitors_today")).state == "42"
+    assert not hass.config_entries.flow.async_progress()
+    await hass.config_entries.async_unload(entry.entry_id)
