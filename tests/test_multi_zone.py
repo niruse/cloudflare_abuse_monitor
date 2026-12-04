@@ -180,8 +180,8 @@ async def test_each_zone_is_its_own_device_with_its_own_entities(hass, config_di
     devices = dr.async_entries_for_config_entry(dr.async_get(hass), entry.entry_id)
     assert sorted(d.name for d in devices) == ["Cloudflare example.com", "Cloudflare example.org"]
     entities = er.async_entries_for_config_entry(er.async_get(hass), entry.entry_id)
-    assert len(entities) == 30  # 5 sensors + 9 insight sensors + 1 switch per zone
-    assert len({e.unique_id for e in entities}) == 30
+    assert len(entities) == 34  # 5 sensors + 11 insight sensors + 1 switch per zone
+    assert len({e.unique_id for e in entities}) == 34
     by_device = {}
     for e in entities:
         by_device.setdefault(e.device_id, []).append(e)
@@ -298,7 +298,7 @@ async def test_options_add_a_zone_of_a_known_account(hass, live_api, config_dir,
     assert entry.title == "Cloudflare: 3 zones"
     assert entry.state is ConfigEntryState.LOADED
     assert len(entry.runtime_data.coordinators) == 3
-    assert len(er.async_entries_for_config_entry(er.async_get(hass), entry.entry_id)) == 45
+    assert len(er.async_entries_for_config_entry(er.async_get(hass), entry.entry_id)) == 51
     await hass.config_entries.async_unload(entry.entry_id)
 
 
