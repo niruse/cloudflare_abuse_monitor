@@ -431,16 +431,22 @@ def fetch_web_analytics(headers, account_id, host, now=None):
     today = now.date().isoformat()
     where = f'requestHost: {json.dumps(host)}'
     # the totals are asked for on their own, with no dimension: grouped by date, Cloudflare left today out
-    # (4 visits on the dashboard, none in the days) while the same filter without a dimension counted them
+    # (4 visits on the dashboard, none in the days) while the same filter without a dimension counted them.
+    # Over a long span it also misses the recent days (30 days: 10, last 7: 11), so the month is asked for in
+    # spans of at most 7 days (month_0 .. month_4) and added up.
+    spans = [("today", f'date_geq: "{today}"'), ("week", f'date_geq: "{week}", date_lt: "{today}"')]
+    end, n = now.date(), 0
+    while end > now.date() - timedelta(days=INSIGHT_DAYS):
+        start = max(end - timedelta(days=7), now.date() - timedelta(days=INSIGHT_DAYS))
+        spans.append((f"month_{n}", f'date_geq: "{start.isoformat()}", date_lt: "{end.isoformat()}"'))
+        end, n = start, n + 1
     totals = "".join(
         f"""
           {name}: rumPageloadEventsAdaptiveGroups(limit: 1, filter: {{{span}, {where}}}) {{
             count
             sum {{ visits }}
           }}"""
-        for name, span in (("today", f'date_geq: "{today}"'),
-                           ("week", f'date_geq: "{week}", date_lt: "{today}"'),
-                           ("month", f'date_geq: "{first_day}", date_lt: "{today}"')))
+        for name, span in spans)
     query = f"""
     {{
       viewer {{
@@ -484,7 +490,11 @@ def summarise_web_analytics(account, now):
 
     def total(name, key, fallback):
         """A total asked for on its own wins; without it (an older answer) the days are added up."""
-        groups = account.get(name)
+        if name == "month":  # asked for in spans of a week
+            parts = [account[k] for k in sorted(account) if k.startswith("month_") and isinstance(account[k], list)]
+            groups = [g for part in parts for g in part] if parts else account.get("month")
+        else:
+            groups = account.get(name)
         if not isinstance(groups, list):
             return fallback
         if key == "visits":

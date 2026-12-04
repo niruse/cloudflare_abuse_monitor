@@ -172,6 +172,11 @@ def test_web_analytics_totals_win_over_the_days():
     assert (got["real_visits"], got["real_page_views"]) == (4, 4)
     assert (got["real_visits_7d"], got["real_page_views_7d"]) == (7, 9)
     assert (got["real_visits_30d"], got["real_page_views_30d"]) == (12, 15)
+    spans = api.summarise_web_analytics({
+        "today": [], "week": [],
+        "month_0": [{"count": 9, "sum": {"visits": 7}}], "month_1": [{"count": 6, "sum": {"visits": 5}}],
+    }, NOW)
+    assert (spans["real_visits_30d"], spans["real_page_views_30d"]) == (12, 15)
     empty = api.summarise_web_analytics({"today": [], "week": [], "month": []}, NOW)
     assert (empty["real_visits"], empty["real_visits_7d"], empty["real_page_views_30d"]) == (0, 0, 0)
 
@@ -188,8 +193,12 @@ def test_web_analytics_asks_the_account_for_one_hostname():
            'filter: {date_geq: "2026-10-15", requestHost: "example.com"})' in query
     assert 'week: rumPageloadEventsAdaptiveGroups(limit: 1, ' \
            'filter: {date_geq: "2026-10-08", date_lt: "2026-10-15", requestHost: "example.com"})' in query
-    assert 'month: rumPageloadEventsAdaptiveGroups(limit: 1, ' \
-           'filter: {date_geq: "2026-09-15", date_lt: "2026-10-15", requestHost: "example.com"})' in query
+    # the month in spans of at most a week: a long span misses the recent days
+    assert 'month_0: rumPageloadEventsAdaptiveGroups(limit: 1, ' \
+           'filter: {date_geq: "2026-10-08", date_lt: "2026-10-15", requestHost: "example.com"})' in query
+    assert 'month_4: rumPageloadEventsAdaptiveGroups(limit: 1, ' \
+           'filter: {date_geq: "2026-09-15", date_lt: "2026-09-17", requestHost: "example.com"})' in query
+    assert "month_5" not in query and "month:" not in query
 
 
 async def test_web_analytics_sensors_and_a_refusal(hass, config_dir, cf, make_entry):
