@@ -161,6 +161,21 @@ def test_web_analytics_summary():
     assert quiet["real_visits"] == 0 and quiet["real_page_views"] == 0 and quiet["real_daily"] == []
 
 
+def test_web_analytics_totals_win_over_the_days():
+    # Cloudflare's days left today out (4 visits on its dashboard); the totals asked for on their own had them
+    got = api.summarise_web_analytics({
+        "days": [rum_day("2026-09-30", 10, 10)],
+        "today": [{"count": 4, "sum": {"visits": 4}}],
+        "week": [{"count": 9, "sum": {"visits": 7}}],
+        "month": [{"count": 15, "sum": {"visits": 12}}],
+    }, NOW)
+    assert (got["real_visits"], got["real_page_views"]) == (4, 4)
+    assert (got["real_visits_7d"], got["real_page_views_7d"]) == (7, 9)
+    assert (got["real_visits_30d"], got["real_page_views_30d"]) == (12, 15)
+    empty = api.summarise_web_analytics({"today": [], "week": [], "month": []}, NOW)
+    assert (empty["real_visits"], empty["real_visits_7d"], empty["real_page_views_30d"]) == (0, 0, 0)
+
+
 def test_web_analytics_asks_the_account_for_one_hostname():
     with patch.object(api, "_graphql", return_value={}) as graphql:
         api.fetch_web_analytics({}, "a5d0228794f897cc5263439bc6008a74", "example.com", NOW)
@@ -169,6 +184,12 @@ def test_web_analytics_asks_the_account_for_one_hostname():
     assert 'accounts(filter: {accountTag: "a5d0228794f897cc5263439bc6008a74"})' in query
     assert 'rumPageloadEventsAdaptiveGroups(limit: 31, orderBy: [date_ASC], ' \
            'filter: {date_geq: "2026-09-15", requestHost: "example.com"})' in query
+    assert 'today: rumPageloadEventsAdaptiveGroups(limit: 1, ' \
+           'filter: {date_geq: "2026-10-15", requestHost: "example.com"})' in query
+    assert 'week: rumPageloadEventsAdaptiveGroups(limit: 1, ' \
+           'filter: {date_geq: "2026-10-08", date_lt: "2026-10-15", requestHost: "example.com"})' in query
+    assert 'month: rumPageloadEventsAdaptiveGroups(limit: 1, ' \
+           'filter: {date_geq: "2026-09-15", date_lt: "2026-10-15", requestHost: "example.com"})' in query
 
 
 async def test_web_analytics_sensors_and_a_refusal(hass, config_dir, cf, make_entry):

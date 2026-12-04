@@ -427,12 +427,24 @@ def fetch_web_analytics(headers, account_id, host, now=None):
     Web Analytics sensors show the error. A site without Web Analytics answers with zeros. UTC days, as above."""
     now = now or datetime.now(timezone.utc)
     first_day = (now - timedelta(days=INSIGHT_DAYS)).date().isoformat()
+    week = (now - timedelta(days=7)).date().isoformat()
     today = now.date().isoformat()
     where = f'requestHost: {json.dumps(host)}'
+    # the totals are asked for on their own, with no dimension: grouped by date, Cloudflare left today out
+    # (4 visits on the dashboard, none in the days) while the same filter without a dimension counted them
+    totals = "".join(
+        f"""
+          {name}: rumPageloadEventsAdaptiveGroups(limit: 1, filter: {{{span}, {where}}}) {{
+            count
+            sum {{ visits }}
+          }}"""
+        for name, span in (("today", f'date_geq: "{today}"'),
+                           ("week", f'date_geq: "{week}", date_lt: "{today}"'),
+                           ("month", f'date_geq: "{first_day}", date_lt: "{today}"')))
     query = f"""
     {{
       viewer {{
-        accounts(filter: {{accountTag: {json.dumps(account_id)}}}) {{
+        accounts(filter: {{accountTag: {json.dumps(account_id)}}}) {{{totals}
           days: rumPageloadEventsAdaptiveGroups(limit: {INSIGHT_DAYS + 1}, orderBy: [date_ASC],
               filter: {{date_geq: "{first_day}", {where}}}) {{
             count
@@ -470,14 +482,23 @@ def summarise_web_analytics(account, now):
     def counted(key, groups):
         return _top({(g.get("dimensions") or {}).get(key) or "?": g.get("count", 0) or 0 for g in groups or []})
 
+    def total(name, key, fallback):
+        """A total asked for on its own wins; without it (an older answer) the days are added up."""
+        groups = account.get(name)
+        if not isinstance(groups, list):
+            return fallback
+        if key == "visits":
+            return sum((g.get("sum") or {}).get("visits", 0) or 0 for g in groups)
+        return sum(g.get("count", 0) or 0 for g in groups)
+
     return {
         "date": today,
-        "real_visits": day["visits"],
-        "real_visits_7d": sum(d["visits"] for d in last7),
-        "real_visits_30d": sum(d["visits"] for d in before),
-        "real_page_views": day["page_views"],
-        "real_page_views_7d": sum(d["page_views"] for d in last7),
-        "real_page_views_30d": sum(d["page_views"] for d in before),
+        "real_visits": total("today", "visits", day["visits"]),
+        "real_visits_7d": total("week", "visits", sum(d["visits"] for d in last7)),
+        "real_visits_30d": total("month", "visits", sum(d["visits"] for d in before)),
+        "real_page_views": total("today", "page_views", day["page_views"]),
+        "real_page_views_7d": total("week", "page_views", sum(d["page_views"] for d in last7)),
+        "real_page_views_30d": total("month", "page_views", sum(d["page_views"] for d in before)),
         "real_countries": counted("countryName", account.get("countries")),
         "real_devices": counted("deviceType", account.get("devices")),
         "real_daily": [{"date": d["date"], "visits": d["visits"], "page_views": d["page_views"]} for d in days],
