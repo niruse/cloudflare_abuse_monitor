@@ -301,31 +301,30 @@ class CloudflareAbuseMonitorCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             for ip in candidates:
                 checked_at, score = parse_cache_entry(cache.get(ip))
                 due = checked_at is None or (recheck_enabled and (now - checked_at).days >= recheck_days)
-                if due:
-                    if stop_lookups:
-                        continue
+                # A recheck that cannot be made or fails keeps the score of the last lookup: an address
+                # known as high risk stays one until a lookup says otherwise.
+                if due and not stop_lookups:
                     ips_to_check.append(ip)
+                    result = None
                     try:
                         result = await self._job(api.check_abuse_ip, ip, self.entry.data[CONF_ABUSEIPDB_TOKEN])
                     except api.AbuseIPDBRateLimited:
                         _LOGGER.warning("AbuseIPDB daily quota reached; the remaining IPs wait for a later cycle")
                         self.abuse_quota["remaining"] = 0
                         stop_lookups = True
-                        continue
                     except Exception as err:  # noqa: BLE001
                         _LOGGER.warning("AbuseIPDB unreachable (%s); the remaining IPs wait for a later cycle", err)
                         stop_lookups = True
-                        continue
-                    if "error" in result:
+                    if result is not None and "error" in result:
                         # Not cached, so the IP is looked up again next cycle instead of in recheck_days.
                         _LOGGER.warning("AbuseIPDB lookup for %s failed: %s", ip, result["error"])
-                        continue
-                    score = result["abuse_confidence_score"]
-                    cache[ip] = {"checked": now.isoformat(), "score": score, **_lookup_details(result)}
-                    changed = True
-                    self._note_quota(result)
-                    if score >= threshold:
-                        found_now.append(ip)
+                    elif result is not None:
+                        score = result["abuse_confidence_score"]
+                        cache[ip] = {"checked": now.isoformat(), "score": score, **_lookup_details(result)}
+                        changed = True
+                        self._note_quota(result)
+                        if score >= threshold:
+                            found_now.append(ip)
                 if score is not None and score >= threshold:
                     high_risk.append(ip)
             details = {ip: _cached_details(cache.get(ip)) for ip in high_risk}
