@@ -257,6 +257,25 @@ async def test_diagnostics_redact_every_zone(hass, config_dir, cf):
     await hass.config_entries.async_unload(entry.entry_id)
 
 
+async def test_diagnostics_number_the_settings_per_zone(hass, config_dir, cf):
+    """zone_options is keyed by zone id: the keys are numbered too, in the order of the zones."""
+    entry = await load(hass, make_v17_entry(
+        hass, record(ZONE_A, LIST_ID), record(ZONE_C, LIST_2),
+        zone_options={ZONE_C["id"]: {"mode": "Active"}, ZONE_A["id"]: {"mode": "Monitor"},
+                      ZONE_B["id"]: {"mode": "Monitor", "recheck_days": 3}},
+    ))
+    diag = await async_get_config_entry_diagnostics(hass, entry)
+    text = json.dumps(diag)
+    for identifier in (ZONE_A["id"], ZONE_B["id"], ZONE_C["id"]):
+        assert identifier not in text
+    assert diag["entry"]["options"]["zone_options"] == {
+        "zone_1": {"mode": "Monitor"}, "zone_2": {"mode": "Active"},
+        "zone_3": {"mode": "Monitor", "recheck_days": 3},  # a zone no longer in the entry comes last
+    }
+    assert entry.options["zone_options"][ZONE_A["id"]] == {"mode": "Monitor"}  # the entry itself is untouched
+    await hass.config_entries.async_unload(entry.entry_id)
+
+
 # --- options: add and remove zones ------------------------------------------------------------------
 
 @pytest.fixture
