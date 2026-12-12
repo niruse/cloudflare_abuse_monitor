@@ -46,6 +46,25 @@ def redact_text(text: str | None, entry: ConfigEntry) -> str | None:
     return text
 
 
+def _numbered_options(entry: ConfigEntry) -> dict[str, Any]:
+    """The options with the per-zone settings keyed zone_1, zone_2, ... instead of by zone id.
+
+    async_redact_data redacts by key name and leaves the keys themselves alone, and zone_options is
+    keyed by the zone id. The numbers follow the entry's zones, like the "zones" list below.
+    """
+    options = dict(entry.options)
+    per_zone = options.get("zone_options")
+    if not isinstance(per_zone, dict):
+        return options
+    order = [zone.get("zone_id") for zone in entry.data.get("zones") or [entry.data]]
+    known = [zone_id for zone_id in order if zone_id in per_zone]
+    others = [zone_id for zone_id in per_zone if zone_id not in known]  # a zone no longer in the entry
+    options["zone_options"] = {
+        f"zone_{number}": per_zone[zone_id] for number, zone_id in enumerate(known + others, start=1)
+    }
+    return options
+
+
 async def async_get_config_entry_diagnostics(hass: HomeAssistant, entry: ConfigEntry) -> dict[str, Any]:
     runtime = getattr(entry, "runtime_data", None)
     coordinators = list(getattr(runtime, "coordinators", {}).values())
@@ -67,7 +86,7 @@ async def async_get_config_entry_diagnostics(hass: HomeAssistant, entry: ConfigE
             "version": entry.version,
             "minor_version": entry.minor_version,
             "data": async_redact_data(dict(entry.data), TO_REDACT),
-            "options": async_redact_data(dict(entry.options), TO_REDACT),
+            "options": async_redact_data(_numbered_options(entry), TO_REDACT),
         },
         "zones": zones,
         # One zone (the common case): its sections at the top, as before v1.7.
