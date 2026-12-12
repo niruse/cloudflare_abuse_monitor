@@ -1,5 +1,7 @@
 import json
 
+import pytest
+
 from homeassistant.helpers import entity_registry as er
 from pytest_homeassistant_custom_component.common import async_capture_events
 
@@ -188,6 +190,69 @@ async def test_a_score_cached_before_v2_2_has_no_details(hass, config_dir, cf, m
     assert high.attributes["abuseipdb_lookups_left"] is None
     cf.abuse.assert_not_called()
     assert events == []  # found by an earlier lookup: not announced again
+    await hass.config_entries.async_unload(entry.entry_id)
+
+
+def _rate_limited(ip, key):
+    from custom_components.cloudflare_abuse_monitor.api import AbuseIPDBRateLimited
+
+    raise AbuseIPDBRateLimited("429")
+
+
+def _unreachable(ip, key):
+    raise ConnectionError("no route")
+
+
+def _error_answer(ip, key):
+    return {"ip": ip, "error": "500: oops"}
+
+
+OLD_HIGH = {"checked": "2000-01-01T00:00:00+00:00", "score": 90}  # high risk, long due for a recheck
+
+
+@pytest.mark.parametrize("failure", [_rate_limited, _unreachable, _error_answer])
+async def test_a_failed_recheck_keeps_a_known_high_risk_ip(hass, config_dir, cf, make_entry, failure):
+    """The recheck of a cached high-risk address fails: it stays high risk on its last score,
+    is not announced again and its cache entry is left as it was."""
+    cache_file = config_dir / "cloudflare_checked_ips.json"
+    cache_file.write_text(json.dumps({"203.0.113.10": OLD_HIGH}))
+    events = async_capture_events(hass, f"{DOMAIN}_high_risk_ip")
+    cf.abuse.side_effect = failure
+    entry = make_entry()
+    await setup(hass, entry)
+    high = state(hass, "high_risk")
+    assert cf.abuse.call_count == 1
+    assert high.state == "1" and high.attributes["high_risk_ip_list"] == ["203.0.113.10"]
+    assert high.attributes["high_risk_details"] == {"203.0.113.10": {"score": 90}}
+    assert events == []
+    assert json.loads(cache_file.read_text()) == {"203.0.113.10": OLD_HIGH}
+    await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_known_high_risk_ips_stay_when_the_quota_is_used_up(hass, config_dir, cf, make_entry):
+    """Lookups stop at the first rate limit: the addresses after it keep their last score too,
+    a low one stays low, and in Active mode the known high-risk ones still go to the list."""
+    cf.skip.return_value = ["203.0.113.1", "203.0.113.2", "203.0.113.3", "203.0.113.4"]
+    cf.listed.return_value = set()
+    (config_dir / "cloudflare_checked_ips.json").write_text(json.dumps({
+        "203.0.113.1": OLD_HIGH, "203.0.113.2": OLD_HIGH, "203.0.113.3": {**OLD_HIGH, "score": 5},
+    }))
+    cf.abuse.side_effect = _rate_limited
+    entry = make_entry(mode="Active")
+    await setup(hass, entry)
+    high = state(hass, "high_risk")
+    assert cf.abuse.call_count == 1
+    assert high.attributes["high_risk_ip_list"] == ["203.0.113.1", "203.0.113.2"]
+    assert high.attributes["abuseipdb_lookups_left"] == 0
+    assert cf.add.call_args.args[2] == ["203.0.113.1", "203.0.113.2"]
+    await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_a_successful_recheck_can_clear_a_known_high_risk_ip(hass, config_dir, cf, make_entry):
+    (config_dir / "cloudflare_checked_ips.json").write_text(json.dumps({"203.0.113.10": OLD_HIGH}))
+    entry = make_entry()
+    await setup(hass, entry)  # the default lookup answers score 0
+    assert state(hass, "high_risk").state == "0"
     await hass.config_entries.async_unload(entry.entry_id)
 
 
