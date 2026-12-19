@@ -306,19 +306,23 @@ async def test_rate_limit_stops_lookups(hass, config_dir, cf, make_entry):
     await hass.config_entries.async_unload(entry.entry_id)
 
 
-@pytest.mark.parametrize("status", [401, 403, 500, 503])
-async def test_a_refused_key_or_a_server_error_stops_lookups(hass, config_dir, cf, make_entry, status, caplog):
-    """An answer about the key or the service, not about the address: one lookup and one warning
-    a cycle instead of one per visitor, and nothing is cached."""
+@pytest.mark.parametrize(("status", "lookups"), [(401, 1), (403, 1), (500, 2), (503, 2)])
+async def test_a_refused_key_or_a_server_error_stops_lookups(
+        hass, config_dir, cf, make_entry, status, lookups, caplog):
+    """An answer about the key or the service, not about the address: the lookups stop at a refused key,
+    and at the second server error in a row, instead of one lookup and one warning per visitor.
+    Nothing is cached."""
     cf.skip.return_value = ["203.0.113.1", "203.0.113.2", "203.0.113.3", "203.0.113.4"]
     cf.listed.return_value = set()
     cf.abuse.side_effect = lambda ip, key: {"ip": ip, "error": f"{status}: refused", "status": status}
     entry = make_entry()
     coordinator = await setup(hass, entry)
-    assert cf.abuse.call_count == 1
+    assert cf.abuse.call_count == lookups
     high = state(hass, "high_risk")
-    assert high.state == "0" and high.attributes["ips_to_check"] == ["203.0.113.1"]
-    assert caplog.text.count("AbuseIPDB lookup") == 1
+    assert high.state == "0"
+    assert high.attributes["ips_to_check"] == ["203.0.113.1", "203.0.113.2"][:lookups]
+    assert caplog.text.count("AbuseIPDB lookup") == lookups
+    assert caplog.text.count("the remaining IPs wait for a later cycle") == 1
     assert not (config_dir / "cloudflare_checked_ips.json").exists()
 
     # Once AbuseIPDB answers again, every address is looked up at the next update.
@@ -341,6 +345,23 @@ async def test_known_high_risk_ips_stay_when_the_key_is_refused(hass, config_dir
     assert cf.abuse.call_count == 1
     assert state(hass, "high_risk").attributes["high_risk_ip_list"] == ["203.0.113.2"]
     assert json.loads(cache_file.read_text()) == {"203.0.113.2": OLD_HIGH}
+    await hass.config_entries.async_unload(entry.entry_id)
+
+
+@pytest.mark.parametrize("failing", [["203.0.113.1"], ["203.0.113.1", "203.0.113.3"]])
+async def test_a_server_error_for_one_address_does_not_stop_lookups(hass, config_dir, cf, make_entry, failing):
+    """Server errors that are not in a row are about those addresses: the others are still looked up,
+    so one address AbuseIPDB cannot answer for never holds back the addresses after it."""
+    cf.skip.return_value = ["203.0.113.1", "203.0.113.2", "203.0.113.3", "203.0.113.4"]
+    cf.listed.return_value = set()
+    cf.abuse.side_effect = lambda ip, key: (
+        {"ip": ip, "error": "500: oops", "status": 500} if ip in failing
+        else {"ip": ip, "abuse_confidence_score": 5})
+    entry = make_entry()
+    await setup(hass, entry)
+    assert cf.abuse.call_count == 4
+    cached = json.loads((config_dir / "cloudflare_checked_ips.json").read_text())
+    assert sorted(cached) == sorted({"203.0.113.2", "203.0.113.3", "203.0.113.4"} - set(failing))
     await hass.config_entries.async_unload(entry.entry_id)
 
 
