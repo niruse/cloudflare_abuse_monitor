@@ -223,7 +223,7 @@ A high-risk IP address remains a candidate until it is actually in the list, so 
 
 ### Rechecking
 
-Each IP address is checked once, and its score is stored in `/config/cloudflare_checked_ips.json`, which is shared by all zones and entries. With rechecking enabled, an IP address seen again after `recheck_days` is checked again; with rechecking disabled, it is never checked again. A failed lookup is not stored, so it is retried at the next update. When the AbuseIPDB daily quota is used up, the remaining IP addresses are checked at a later update.
+Each IP address is checked once, and its score is stored in `/config/cloudflare_checked_ips.json`, which is shared by all zones and entries. With rechecking enabled, an IP address seen again after `recheck_days` is checked again; with rechecking disabled, it is never checked again. A failed lookup is not stored, so it is retried at the next update. When the AbuseIPDB daily quota is used up, AbuseIPDB cannot be reached, it refuses the API key or it answers with a server error, the lookups stop for that update and the remaining IP addresses are checked at a later update.
 
 ---
 

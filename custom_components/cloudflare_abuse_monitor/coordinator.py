@@ -317,7 +317,14 @@ class CloudflareAbuseMonitorCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                         stop_lookups = True
                     if result is not None and "error" in result:
                         # Not cached, so the IP is looked up again next cycle instead of in recheck_days.
-                        _LOGGER.warning("AbuseIPDB lookup for %s failed: %s", ip, result["error"])
+                        if _fails_for_every_ip(result.get("status")):
+                            # About the key or the service, not this address: the next lookups would fail the same.
+                            _LOGGER.warning(
+                                "AbuseIPDB lookup failed (%s); the remaining IPs wait for a later cycle",
+                                result["error"])
+                            stop_lookups = True
+                        else:
+                            _LOGGER.warning("AbuseIPDB lookup for %s failed: %s", ip, result["error"])
                     elif result is not None:
                         score = result["abuse_confidence_score"]
                         cache[ip] = {"checked": now.isoformat(), "score": score, **_lookup_details(result)}
@@ -530,6 +537,11 @@ def _section(value, attrs: dict, error: str | None = None) -> dict[str, Any]:
 # and sent with the event. cache key -> the key in check_abuse_ip's answer.
 _DETAILS = {"country": "countryCode", "usage_type": "usageType", "isp": "isp", "domain": "domain",
             "total_reports": "totalReports", "last_reported": "lastReportedAt"}
+
+
+def _fails_for_every_ip(status) -> bool:
+    """True for an AbuseIPDB answer that says the key is refused (401, 403) or the service is failing (5xx)."""
+    return isinstance(status, int) and (status in (401, 403) or status >= 500)
 
 
 def _lookup_details(result: dict) -> dict[str, Any]:
