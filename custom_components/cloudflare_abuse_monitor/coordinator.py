@@ -298,6 +298,7 @@ class CloudflareAbuseMonitorCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             cache = await self._job(_read_cache, self._cache_path)
             changed = False
             stop_lookups = False
+            server_errors = 0  # AbuseIPDB 5xx answers in a row
             for ip in candidates:
                 checked_at, score = parse_cache_entry(cache.get(ip))
                 due = checked_at is None or (recheck_enabled and (now - checked_at).days >= recheck_days)
@@ -317,8 +318,19 @@ class CloudflareAbuseMonitorCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                         stop_lookups = True
                     if result is not None and "error" in result:
                         # Not cached, so the IP is looked up again next cycle instead of in recheck_days.
-                        _LOGGER.warning("AbuseIPDB lookup for %s failed: %s", ip, result["error"])
+                        status = result.get("status")
+                        server_errors = server_errors + 1 if _server_error(status) else 0
+                        # A refused key fails for every address. A server error may be about one address, so
+                        # only a second one in a row (another address) says the service itself is failing.
+                        if status in (401, 403) or server_errors >= 2:
+                            _LOGGER.warning(
+                                "AbuseIPDB lookup failed (%s); the remaining IPs wait for a later cycle",
+                                result["error"])
+                            stop_lookups = True
+                        else:
+                            _LOGGER.warning("AbuseIPDB lookup for %s failed: %s", ip, result["error"])
                     elif result is not None:
+                        server_errors = 0
                         score = result["abuse_confidence_score"]
                         cache[ip] = {"checked": now.isoformat(), "score": score, **_lookup_details(result)}
                         changed = True
@@ -530,6 +542,11 @@ def _section(value, attrs: dict, error: str | None = None) -> dict[str, Any]:
 # and sent with the event. cache key -> the key in check_abuse_ip's answer.
 _DETAILS = {"country": "countryCode", "usage_type": "usageType", "isp": "isp", "domain": "domain",
             "total_reports": "totalReports", "last_reported": "lastReportedAt"}
+
+
+def _server_error(status) -> bool:
+    """True for an AbuseIPDB answer with a 5xx status."""
+    return isinstance(status, int) and status >= 500
 
 
 def _lookup_details(result: dict) -> dict[str, Any]:
