@@ -1,1 +1,3 @@
 pytest-homeassistant-custom-component==0.13.367
+# The version homeassistant 2026.9.4 pins (package_constraints.txt); a newer habluetooth breaks the test plugin's bluetooth fixture.
+habluetooth==6.26.11
