@@ -9,6 +9,7 @@ import asyncio
 import json
 import logging
 import os
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -153,9 +154,9 @@ class CloudflareAbuseMonitorCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         # (window start, request count, time) from the previous cycle, for the Under Attack delta.
         self._last_count: tuple[str, int, datetime] | None = None
         # visitors/errors/security (Cloudflare's numbers move by the hour) and the zone's settings: read every
-        # INSIGHTS_EVERY, not every cycle (the cycle is a minute by default)
-        self._insights: dict[str, Any] | None = None
-        self._insights_at: datetime | None = None
+        # INSIGHTS_EVERY, not every cycle (the cycle is a minute by default). Kept per part (insights, settings,
+        # Web Analytics), so a part whose read failed is read again sooner without the others.
+        self._insight_parts: dict[str, _InsightPart] = {}
         # AbuseIPDB's daily lookups, as its last answer reported them. One dict for the whole entry (the key is
         # the entry's), shared by its zones in async_setup_entry.
         self.abuse_quota: dict[str, Any] = {"limit": None, "remaining": None}
@@ -266,20 +267,40 @@ class CloudflareAbuseMonitorCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             return None, str(err) or type(err).__name__
 
     async def _async_insights(self, headers, now) -> dict[str, Any]:
-        """The insight sections, read again once INSIGHTS_EVERY has passed (the last ones kept until then)."""
-        if self._insights is not None and self._insights_at is not None and now - self._insights_at < INSIGHTS_EVERY:
-            return self._insights
+        """The insight sections. Each part is read again once INSIGHTS_EVERY has passed (the last answer kept
+        until then); a part whose read failed is read again after a short delay instead, and keeps showing its
+        last good answer, with the error, in the meantime."""
         zone_id = self.zone_id
-        found, err = await self._soft("insights", api.fetch_insights, headers, zone_id)
-        settings, settings_err = await self._soft("zone settings", api.fetch_zone_settings, headers, zone_id)
-        real, real_err = await self._soft(
-            "Web Analytics", api.fetch_web_analytics, headers, self.zone["account_id"], self.zone["zone_name"])
-        sections = insight_sections(found, err)
-        sections.update(web_analytics_sections(real, real_err))
-        sections["settings"] = _section(
-            settings.get("ssl") if settings else None, settings or {}, settings_err)
-        self._insights, self._insights_at = sections, now
+        reads = (
+            ("insights", "insights", insight_sections, api.fetch_insights, (headers, zone_id)),
+            ("settings", "zone settings", settings_sections, api.fetch_zone_settings, (headers, zone_id)),
+            ("web_analytics", "Web Analytics", web_analytics_sections, api.fetch_web_analytics,
+             (headers, self.zone["account_id"], self.zone["zone_name"])),
+        )
+        sections: dict[str, Any] = {}
+        for key, what, to_sections, func, args in reads:
+            part = self._insight_parts.setdefault(key, _InsightPart())
+            if part.next_read is None or now >= part.next_read:
+                found, err = await self._soft(what, func, *args)
+                if found is not None:
+                    part.good, part.good_at = to_sections(found, None), now
+                    part.shown, part.next_read = part.good, now + INSIGHTS_EVERY
+                else:
+                    if part.good is not None and now - part.good_at < INSIGHTS_KEEP:
+                        part.shown = {name: {**section, "error": err} for name, section in part.good.items()}
+                    else:
+                        part.shown = to_sections(None, err)
+                    part.next_read = now + self._insights_retry(part)
+            sections.update(part.shown)
         return sections
+
+    def _insights_retry(self, part: _InsightPart) -> timedelta:
+        """How long after a failed read a part is read again: two cycles (two minutes at least) for a part that
+        has answered before, INSIGHTS_RETRY_NEVER for one that never has (a permission the token lacks does not
+        cost a request every cycle); never longer than INSIGHTS_EVERY."""
+        if part.good is None:
+            return INSIGHTS_RETRY_NEVER
+        return min(max(2 * self.update_interval, INSIGHTS_RETRY_MIN), INSIGHTS_EVERY)
 
     async def _async_high_risk(self, skip_ips, list_ips, headers, now) -> dict[str, Any]:
         data = self.zone
@@ -561,6 +582,21 @@ def _cached_details(value) -> dict[str, Any]:
 
 
 INSIGHTS_EVERY = timedelta(minutes=15)
+# After a failed read: the shortest wait before a part that has answered before is read again, the wait for a
+# part that never has, and how long a part's last good answer is still shown (with the error) while it fails.
+INSIGHTS_RETRY_MIN = timedelta(minutes=2)
+INSIGHTS_RETRY_NEVER = timedelta(minutes=5)
+INSIGHTS_KEEP = timedelta(hours=1)
+
+
+@dataclass
+class _InsightPart:
+    """One separately read part of the insights: what its sensors show now, its last good answer, its next read."""
+
+    shown: dict[str, Any] = field(default_factory=dict)
+    good: dict[str, Any] | None = None
+    good_at: datetime | None = None
+    next_read: datetime | None = None
 
 # section -> (its value in fetch_insights' answer, the answer's keys shown as its attributes)
 INSIGHT_SECTIONS: dict[str, tuple[str, tuple[str, ...]]] = {
@@ -583,6 +619,11 @@ WEB_ANALYTICS_SECTIONS: dict[str, tuple[str, tuple[str, ...]]] = {
                                     "real_daily")),
     "real_page_views": ("real_page_views", ("real_page_views_7d", "real_page_views_30d")),
 }
+
+
+def settings_sections(found: dict | None, error: str | None) -> dict[str, Any]:
+    """fetch_zone_settings' answer -> the settings section (its value: the SSL mode)."""
+    return {"settings": _section(found.get("ssl") if found else None, found or {}, error)}
 
 
 def web_analytics_sections(found: dict | None, error: str | None) -> dict[str, Any]:
