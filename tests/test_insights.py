@@ -3,9 +3,14 @@ from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 
 from custom_components.cloudflare_abuse_monitor import api
-from custom_components.cloudflare_abuse_monitor.coordinator import INSIGHTS_EVERY, insight_sections
+from custom_components.cloudflare_abuse_monitor.coordinator import (
+    INSIGHTS_EVERY,
+    INSIGHTS_KEEP,
+    INSIGHTS_RETRY_NEVER,
+    insight_sections,
+)
 
-from .conftest import coord, insights
+from .conftest import coord, insights, web_analytics
 
 NOW = datetime(2026, 10, 15, 12, 0, tzinfo=timezone.utc)
 
@@ -135,6 +140,111 @@ async def test_a_refused_insight_marks_only_its_sensors(hass, config_dir, cf, ma
     traffic = next(s for eid, s in states.items() if eid.endswith("traffic_summary"))
     assert traffic.state == "1000"           # the rest of the cycle goes on; no new token is asked for
     assert not hass.config_entries.flow.async_progress()
+    await hass.config_entries.async_unload(entry.entry_id)
+
+
+def _sensor(hass, suffix):
+    return next(s for s in hass.states.async_all("sensor") if s.entity_id.endswith(suffix))
+
+
+async def test_a_failed_insight_read_keeps_the_last_values_and_is_retried_soon(
+        hass, config_dir, cf, make_entry, freezer):
+    entry = make_entry()                      # a cycle every 5 minutes: a failed read is retried after 10
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    coordinator = coord(entry)
+    retry = 2 * coordinator.update_interval
+    assert retry < INSIGHTS_EVERY
+    assert _sensor(hass, "visitors_today").state == "42"
+
+    cf.insights.side_effect = api.CloudflareApiError("HTTP 500")
+    freezer.tick(INSIGHTS_EVERY + timedelta(seconds=1))
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+    assert cf.insights.call_count == 2
+    visitors = _sensor(hass, "visitors_today")
+    assert visitors.state == "42" and visitors.attributes["error"] == "HTTP 500"   # the last values, and the error
+    assert visitors.attributes["visitors_7d"] == 300
+    assert "error" not in _sensor(hass, "ssl_mode").attributes                     # the other parts are untouched
+    assert cf.settings.call_count == 2 and cf.web_analytics.call_count == 2
+
+    # not read again before the retry delay
+    freezer.tick(retry - timedelta(seconds=30))
+    await coordinator.async_refresh()
+    assert cf.insights.call_count == 2
+
+    # after it (long before INSIGHTS_EVERY) Cloudflare answers: fresh values, no error; the parts that had not
+    # failed are not read again early
+    cf.insights.side_effect = None
+    cf.insights.return_value = insights(visitors=57)
+    freezer.tick(timedelta(seconds=31))
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+    assert cf.insights.call_count == 3
+    visitors = _sensor(hass, "visitors_today")
+    assert visitors.state == "57" and "error" not in visitors.attributes
+    assert cf.settings.call_count == 2 and cf.web_analytics.call_count == 2
+
+    # and from then on at the usual pace again
+    freezer.tick(retry + timedelta(seconds=1))
+    await coordinator.async_refresh()
+    assert cf.insights.call_count == 3
+    await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_old_values_are_not_shown_for_a_read_that_keeps_failing(hass, config_dir, cf, make_entry, freezer):
+    entry = make_entry()
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    coordinator = coord(entry)
+    cf.insights.side_effect = api.CloudflareApiError("HTTP 500")
+    freezer.tick(INSIGHTS_KEEP + timedelta(seconds=1))
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+    visitors = _sensor(hass, "visitors_today")
+    assert visitors.state == "unknown" and visitors.attributes["error"] == "HTTP 500"
+    assert "visitors_7d" not in visitors.attributes
+    await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_a_part_that_never_answered_is_asked_at_its_own_slow_pace(hass, config_dir, cf, make_entry, freezer):
+    # e.g. Web Analytics with a token that lacks Account Analytics Read
+    cf.web_analytics.side_effect = api.CloudflareAuthError("not allowed")
+    entry = make_entry(scan_interval_minutes=1)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    coordinator = coord(entry)
+    assert cf.web_analytics.call_count == 1 and cf.insights.call_count == 1
+    assert _sensor(hass, "real_visits_today").state == "unknown"
+
+    # the cycles of the next minutes do not ask again
+    for _ in range(4):
+        freezer.tick(timedelta(minutes=1))
+        await coordinator.async_refresh()
+    assert cf.web_analytics.call_count == 1
+
+    # the first read after a failure comes after the retry delay, not after INSIGHTS_EVERY
+    assert INSIGHTS_RETRY_NEVER < INSIGHTS_EVERY
+    freezer.tick(INSIGHTS_RETRY_NEVER - timedelta(minutes=4) + timedelta(seconds=1))
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+    assert cf.web_analytics.call_count == 2
+    visits = _sensor(hass, "real_visits_today")
+    assert visits.state == "unknown" and visits.attributes["error"] == "not allowed"
+    # the zone's insights were read once and are unaffected
+    assert cf.insights.call_count == 1 and cf.settings.call_count == 1
+    visitors = _sensor(hass, "visitors_today")
+    assert visitors.state == "42" and "error" not in visitors.attributes
+    assert not hass.config_entries.flow.async_progress()   # still no new token asked for
+
+    # once it answers, its sensors show the values
+    cf.web_analytics.side_effect = None
+    cf.web_analytics.return_value = web_analytics(visits=31)
+    freezer.tick(INSIGHTS_RETRY_NEVER + timedelta(seconds=1))
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+    visits = _sensor(hass, "real_visits_today")
+    assert visits.state == "31" and "error" not in visits.attributes
     await hass.config_entries.async_unload(entry.entry_id)
 
 
