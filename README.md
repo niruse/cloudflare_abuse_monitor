@@ -246,7 +246,7 @@ Every sensor also provides `next_update_in_seconds` and `next_update` (local tim
 
 ### Insights
 
-Since v2.0, each zone also has the following sensors. They are read every 15 minutes, with the permissions the token already has (Analytics Read and Zone Settings), and work on the Free plan. Days are UTC days, as Cloudflare keeps them; "today" is the day so far.
+Since v2.0, each zone also has the following sensors. They are read every 15 minutes, with the permissions the token already has (Analytics Read and Zone Settings), and work on the Free plan. When a read fails, its sensors keep their last values for up to an hour, with the `error` attribute, and the read is tried again after two update cycles (two minutes at least) instead of 15 minutes; a read that has never succeeded (for example Web Analytics without its permission) is tried again every 5 minutes. Days are UTC days, as Cloudflare keeps them; "today" is the day so far.
 
 | Entity | State | Main attributes |
 |---|---|---|
