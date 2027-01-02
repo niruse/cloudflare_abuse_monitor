@@ -160,6 +160,10 @@ class CloudflareAbuseMonitorCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         # AbuseIPDB's daily lookups, as its last answer reported them. One dict for the whole entry (the key is
         # the entry's), shared by its zones in async_setup_entry.
         self.abuse_quota: dict[str, Any] = {"limit": None, "remaining": None}
+        # Cloudflare rate limited (HTTP 429) the automatic add to a block list: list_key -> (no add before this
+        # time, the message shown meanwhile). One dict for the whole entry, shared by its zones in
+        # async_setup_entry, so every zone that blocks with the same list waits.
+        self.list_add_holds: dict[tuple[str, str], tuple[datetime, str]] = {}
 
     @property
     def zone_id(self) -> str:
@@ -366,14 +370,35 @@ class CloudflareAbuseMonitorCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
         # A known high-risk IP stays a candidate until it is really in the list, so a failed
         # add, or a switch from Monitor to Active, is retried instead of waiting recheck_days.
+        # A failed add does not hide the lookups' result: the sensor keeps its count, with the error. Only a
+        # refused token is raised (after the events), so a new one is asked for.
         blocked: list[str] = []
-        add_error: Exception | None = None
-        if mode == MODE_ACTIVE and high_risk:
+        auth_error: api.CloudflareAuthError | None = None
+        add_error: str | None = None
+        hold = self.list_add_holds.get(self.list_key)
+        if hold is not None and now >= hold[0]:
+            del self.list_add_holds[self.list_key]
+            hold = None
+        if mode == MODE_ACTIVE and high_risk and hold is not None:
+            add_error = hold[1]
+        elif mode == MODE_ACTIVE and high_risk:
             try:
                 await self._job(api.add_ips_to_list, data["account_id"], data["list_id"], high_risk, headers)
                 blocked = high_risk
-            except Exception as err:  # noqa: BLE001 - raised below, after the events
-                add_error = err
+            except api.CloudflareAuthError as err:
+                auth_error = err
+            except api.CloudflareRateLimited as err:
+                # Asking again every cycle keeps the limit in force: wait as long as Cloudflare says.
+                wait = timedelta(seconds=err.retry_after) if err.retry_after is not None else LIST_ADD_WAIT
+                wait = max(wait, LIST_ADD_WAIT_MIN)
+                add_error = str(err)
+                self.list_add_holds[self.list_key] = (now + wait, add_error)
+                _LOGGER.warning(
+                    "Cloudflare Abuse Monitor: adding to the block list was rate limited (%s); "
+                    "the next try is in %d minutes", err, wait.total_seconds() // 60)
+            except Exception as err:  # noqa: BLE001
+                add_error = str(err) or type(err).__name__
+                _LOGGER.warning("Cloudflare Abuse Monitor: adding to the block list failed: %s", err)
         # An automation can notify on this. Fired once per lookup (so again only after recheck_days), also when
         # the add failed: "blocked" says whether the address is in the list now.
         for ip in found_now:
@@ -381,8 +406,8 @@ class CloudflareAbuseMonitorCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 "zone": data["zone_name"], "ip": ip, **details[ip], "threshold": threshold, "mode": mode,
                 "blocked": ip in blocked,
             })
-        if add_error is not None:
-            raise add_error
+        if auth_error is not None:
+            raise auth_error
 
         return _section(
             len(high_risk),
@@ -398,6 +423,7 @@ class CloudflareAbuseMonitorCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 "abuseipdb_lookups_left": self.abuse_quota["remaining"],
                 "abuseipdb_daily_limit": self.abuse_quota["limit"],
             },
+            add_error,
         )
 
     async def _async_under_attack(self, traffic, headers, now) -> dict[str, Any]:
@@ -580,6 +606,10 @@ def _cached_details(value) -> dict[str, Any]:
         return {"score": None}
     return {"score": value.get("score"), **{key: value[key] for key in _DETAILS if key in value}}
 
+
+# After Cloudflare rate limits the add to the block list: the wait when it names none, and the shortest wait.
+LIST_ADD_WAIT = timedelta(minutes=5)
+LIST_ADD_WAIT_MIN = timedelta(minutes=1)
 
 INSIGHTS_EVERY = timedelta(minutes=15)
 # After a failed read: the shortest wait before a part that has answered before is read again, the wait for a

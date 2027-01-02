@@ -1,9 +1,13 @@
 import json
+from datetime import timedelta
 
 import pytest
 
 from homeassistant.helpers import entity_registry as er
 from pytest_homeassistant_custom_component.common import async_capture_events
+
+from custom_components.cloudflare_abuse_monitor.api import CloudflareAuthError, CloudflareRateLimited
+from custom_components.cloudflare_abuse_monitor.coordinator import LIST_ADD_WAIT
 
 from .conftest import DOMAIN, coord, traffic
 
@@ -175,7 +179,63 @@ async def test_a_failed_add_is_announced_as_not_blocked(hass, config_dir, cf, ma
     entry = make_entry(mode="Active", abuse_confidence_score=80.0)
     await setup(hass, entry)
     assert len(events) == 1 and events[0].data["blocked"] is False
-    assert state(hass, "high_risk").attributes["error"] == "list is full"
+    # The lookups worked: the sensor keeps its count, and says that the add failed.
+    high = state(hass, "high_risk")
+    assert high.state == "1" and high.attributes["blocked_ips"] == []
+    assert high.attributes["error"] == "list is full"
+    await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_a_rate_limited_add_waits_before_the_next_try(hass, config_dir, cf, make_entry, freezer, caplog):
+    cf.abuse.side_effect = lookup(100, 5)
+    limited = CloudflareRateLimited("Add IPs: HTTP 429: you have been ratelimited", 429, (), 600)
+    cf.add.side_effect = limited
+    entry = make_entry(mode="Active", abuse_confidence_score=80.0)
+    coordinator = await setup(hass, entry)
+
+    high = state(hass, "high_risk")
+    assert high.state == "1" and high.attributes["high_risk_ip_list"] == ["203.0.113.10"]
+    assert high.attributes["blocked_ips"] == [] and "HTTP 429" in high.attributes["error"]
+    assert "AbuseIPDB check failed" not in caplog.text and "rate limited" in caplog.text
+    assert cf.add.call_count == 1
+
+    # Inside the wait Cloudflare asked for: no add, and the sensor still says why.
+    freezer.tick(timedelta(seconds=590))
+    await coordinator.async_refresh()
+    assert cf.add.call_count == 1
+    assert state(hass, "high_risk").state == "1" and "HTTP 429" in state(hass, "high_risk").attributes["error"]
+
+    # After it: the add is tried again, and the error is gone once it works.
+    cf.add.side_effect = None
+    freezer.tick(timedelta(seconds=11))
+    await coordinator.async_refresh()
+    assert cf.add.call_count == 2 and cf.add.call_args.args[2] == ["203.0.113.10"]
+    high = state(hass, "high_risk")
+    assert high.attributes["blocked_ips"] == ["203.0.113.10"] and "error" not in high.attributes
+    await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_a_rate_limit_without_a_wait_uses_the_default(hass, config_dir, cf, make_entry, freezer):
+    cf.abuse.side_effect = lookup(100, 5)
+    cf.add.side_effect = CloudflareRateLimited("Add IPs: HTTP 429: no detail", 429)
+    entry = make_entry(mode="Active", abuse_confidence_score=80.0)
+    coordinator = await setup(hass, entry)
+    freezer.tick(LIST_ADD_WAIT - timedelta(seconds=1))
+    await coordinator.async_refresh()
+    assert cf.add.call_count == 1
+    freezer.tick(timedelta(seconds=2))
+    await coordinator.async_refresh()
+    assert cf.add.call_count == 2
+    await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_a_refused_token_on_the_add_still_asks_for_a_new_token(hass, config_dir, cf, make_entry):
+    cf.abuse.side_effect = lookup(100, 5)
+    cf.add.side_effect = CloudflareAuthError("Add IPs: HTTP 403: no detail", 403)
+    entry = make_entry(mode="Active", abuse_confidence_score=80.0)
+    await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    assert any(flow["context"]["source"] == "reauth" for flow in hass.config_entries.flow.async_progress())
     await hass.config_entries.async_unload(entry.entry_id)
 
 

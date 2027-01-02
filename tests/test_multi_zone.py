@@ -193,6 +193,30 @@ async def test_each_zone_is_its_own_device_with_its_own_entities(hass, config_di
     await hass.config_entries.async_unload(entry.entry_id)
 
 
+async def test_a_rate_limited_add_holds_every_zone_of_that_list_only(hass, config_dir, cf):
+    cf.abuse.side_effect = lambda ip, key: {"ip": ip, "abuse_confidence_score": 100}
+
+    def add(account_id, list_id, ips, headers):
+        if list_id == LIST_ID:
+            raise api.CloudflareRateLimited("Add IPs: HTTP 429: you have been ratelimited", 429, (), 600)
+
+    cf.add.side_effect = add
+    entry = await load(hass, make_v17_entry(
+        hass, record(ZONE_A, LIST_ID), record(ZONE_B, LIST_ID), record(ZONE_C, LIST_2), mode="Active",
+    ))
+    # One refused add for the shared list (by the first of its zones, at setup), then none by either of its
+    # zones; the other list is not held.
+    for zone in (ZONE_A, ZONE_B, ZONE_C):
+        await coord(entry, zone["id"]).async_refresh()
+    lists = [c.args[1] for c in cf.add.call_args_list]
+    assert lists.count(LIST_ID) == 1 and lists.count(LIST_2) == 2
+    for zone in (ZONE_A, ZONE_B):
+        assert "HTTP 429" in coord(entry, zone["id"]).data["high_risk"]["error"]
+        assert coord(entry, zone["id"]).data["high_risk"]["value"] == 1
+    assert coord(entry, ZONE_C["id"]).data["high_risk"]["error"] is None
+    await hass.config_entries.async_unload(entry.entry_id)
+
+
 async def test_services_take_a_zone(hass, config_dir, cf):
     entry = await load(hass, make_v17_entry(
         hass, record(ZONE_A, LIST_ID), record(ZONE_B, LIST_ID), record(ZONE_C, LIST_2)

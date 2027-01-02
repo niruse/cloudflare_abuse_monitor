@@ -9,7 +9,9 @@ from the request, so a token or key can never end up in a log line or an excepti
 import json
 import logging
 import re
+from collections.abc import Mapping
 from datetime import datetime, timedelta, timezone
+from email.utils import parsedate_to_datetime
 from urllib.parse import quote
 
 import requests
@@ -27,6 +29,8 @@ SKIP_RULE_REF = "cfam_skip_log"
 
 # Without a timeout a stalled connection would hold an executor thread forever.
 TIMEOUT = 30
+# The longest wait taken from a Retry-After header, in seconds.
+MAX_RETRY_AFTER = 3600
 
 # Least-privilege token: (permissionGroupKey, type, display name shown in the dashboard).
 TOKEN_PERMISSIONS = (
@@ -97,6 +101,14 @@ class CloudflareNotFound(CloudflareApiError):
     """HTTP 404."""
 
 
+class CloudflareRateLimited(CloudflareApiError):
+    """HTTP 429. ``retry_after``: the seconds Cloudflare asked to wait (Retry-After), or None."""
+
+    def __init__(self, message, status=None, codes=(), retry_after=None):
+        super().__init__(message, status, codes)
+        self.retry_after = retry_after
+
+
 class AbuseIPDBRateLimited(Exception):
     """AbuseIPDB refused the lookup because the daily quota is used up."""
 
@@ -126,6 +138,25 @@ def _errors(payload):
     return [e for e in errors if isinstance(e, dict)]
 
 
+def _retry_after(response):
+    """The Retry-After header as seconds (a number of seconds or an HTTP date), or None."""
+    headers = getattr(response, "headers", None)
+    value = headers.get("Retry-After") if isinstance(headers, Mapping) else None
+    if not isinstance(value, str):
+        return None
+    value = value.strip()
+    if value.isdigit():
+        return min(int(value), MAX_RETRY_AFTER)
+    try:
+        moment = parsedate_to_datetime(value)
+    except (TypeError, ValueError):
+        return None
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=timezone.utc)
+    seconds = (moment - datetime.now(timezone.utc)).total_seconds()
+    return int(min(max(seconds, 0), MAX_RETRY_AFTER))
+
+
 def _raise_for(response, payload, what):
     status = response.status_code
     errors = _errors(payload)
@@ -136,6 +167,8 @@ def _raise_for(response, payload, what):
         raise CloudflareAuthError(message, status, codes)
     if status == 404:
         raise CloudflareNotFound(message, status, codes)
+    if status == 429:
+        raise CloudflareRateLimited(message, status, codes, _retry_after(response))
     raise CloudflareApiError(message, status, codes)
 
 
