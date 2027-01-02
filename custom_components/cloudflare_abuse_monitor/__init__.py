@@ -210,9 +210,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     runtime = RuntimeData()
     not_ready: list[Exception] = []
     abuse_quota = {"limit": None, "remaining": None}  # the AbuseIPDB key is the entry's: one count for its zones
+    list_add_holds: dict = {}  # a rate limited block list is left alone by every zone that blocks with it
     for zone in zones:
         coordinator = CloudflareAbuseMonitorCoordinator(hass, entry, zone, pacer)
         coordinator.abuse_quota = abuse_quota
+        coordinator.list_add_holds = list_add_holds
         try:
             await coordinator.async_config_entry_first_refresh()
         except ConfigEntryNotReady as err:

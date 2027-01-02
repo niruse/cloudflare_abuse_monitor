@@ -292,3 +292,25 @@ def test_invalid_header_never_carries_the_abuseipdb_key():
         with pytest.raises(api.AbuseIPDBError) as err:
             api.check_abuse_ip("203.0.113.1", "key-part\nrest")
     assert "key-part" not in str(err.value)
+
+
+@pytest.mark.parametrize(
+    ("headers", "expected"),
+    [
+        ({"Retry-After": "120"}, 120),
+        ({"Retry-After": "999999"}, api.MAX_RETRY_AFTER),
+        ({"Retry-After": "Wed, 21 Oct 2015 07:28:00 GMT"}, 0),  # a date in the past: no wait left
+        ({"Retry-After": "soon"}, None),
+        ({}, None),
+    ],
+)
+def test_a_cloudflare_429_is_rate_limited_with_its_retry_after(headers, expected):
+    r = response({"success": False, "errors": [{"code": 971, "message": "you have been ratelimited"}]}, status=429)
+    r.headers = headers
+    with patch.object(api.requests, "request", return_value=r):
+        with pytest.raises(api.CloudflareRateLimited) as err:
+            api.add_ips_to_list("acct", "list", ["203.0.113.7"], HEADERS)
+    assert err.value.retry_after == expected
+    assert err.value.status == 429 and TOKEN not in str(err.value)
+    # Still an API error for every caller that does not treat the limit on its own.
+    assert isinstance(err.value, api.CloudflareApiError) and not isinstance(err.value, api.CloudflareAuthError)

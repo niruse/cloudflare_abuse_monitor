@@ -422,6 +422,7 @@ After setup:
 - **A sensor shows `unknown` with an `error` attribute**: that part of the update failed (for example an outage or a plan limit). The other sensors continue to work, and the next update tries again.
 - **A Reauthenticate notification**: Cloudflare rejected the token. It has been deleted, has expired, or has lost a permission. Enter a new token.
 - **Skip IPs remains at 0**: verify that the Skip rule exists in that zone, is enabled, is the last custom rule, and has **Log matching requests** enabled.
+- **The high-risk sensor has an `error` attribute that mentions `HTTP 429`** (Active mode): Cloudflare rate limited the add to the block list. The sensor keeps its count and its list, `blocked_ips` stays empty, and the add is tried again after the wait Cloudflare asks for (five minutes when it names none) instead of at every update. Any other failed add is shown in the same way and is tried again at the next update.
 - **High-risk IP addresses are listed but not blocked**: verify that the Block rule of the zone is enabled and is placed before any rule that skips the remaining custom rules.
 - **Diagnostics**: the three-dots menu of the integration > **Download diagnostics** provides a file without the token, keys, zone names, account and list identifiers or visitor IP addresses. Zones are numbered rather than named. The file can safely be attached to an issue.
 
